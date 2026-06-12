@@ -20,6 +20,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from kfs_alignment.pnp_solver import CameraModel, PnPConfig, SquareFacePnPSolver
 from kfs_alignment.yolo_detector import CascadeDetectorConfig, YoloCascadeDetector
+from kfs_alignment.hikvision_camera import HikvisionCamera
 
 
 class CubePoseEstimatorNode(Node):
@@ -31,6 +32,7 @@ class CubePoseEstimatorNode(Node):
         self._bridge = self._init_cv_bridge()
         self._tf_broadcaster = TransformBroadcaster(self)
         self._cap: Optional[cv2.VideoCapture] = None
+        self._hik_cam = None
         self._timer = None
         self._usb_capture_thread: Optional[threading.Thread] = None
         self._usb_process_thread: Optional[threading.Thread] = None
@@ -71,6 +73,8 @@ class CubePoseEstimatorNode(Node):
             self._sub = self.create_subscription(Image, self._image_topic, self._on_image, 10)
         elif self._input_mode == "usb":
             self._start_usb_capture()
+        elif self._input_mode == "hikvision":
+            self._start_hikvision_capture()
         else:
             raise ValueError(f"Unsupported input.mode: {self._input_mode}")
 
@@ -221,6 +225,13 @@ class CubePoseEstimatorNode(Node):
         self.declare_parameter("usb.exposure", -1.0)  # set only when auto_exposure=false and exposure>=0
         self.declare_parameter("usb.gain", -1.0)  # set only when gain>=0
 
+        # Hikvision MVS camera
+        self.declare_parameter("hikvision.camera_index", 0)
+        self.declare_parameter("hikvision.exposure_time", 5000.0)
+        self.declare_parameter("hikvision.gain", 0.0)
+        self.declare_parameter("hikvision.frame_rate", 30.0)
+        self.declare_parameter("hikvision.timeout_ms", 1000)
+
         self.declare_parameter("camera.intrinsics.fx", 615.0)
         self.declare_parameter("camera.intrinsics.fy", 615.0)
         self.declare_parameter("camera.intrinsics.cx", 320.0)
@@ -289,6 +300,12 @@ class CubePoseEstimatorNode(Node):
         self._usb_auto_exposure = bool(self.get_parameter("usb.auto_exposure").value)
         self._usb_exposure = float(self.get_parameter("usb.exposure").value)
         self._usb_gain = float(self.get_parameter("usb.gain").value)
+
+        self._hik_camera_index = int(self.get_parameter("hikvision.camera_index").value)
+        self._hik_exposure_time = float(self.get_parameter("hikvision.exposure_time").value)
+        self._hik_gain = float(self.get_parameter("hikvision.gain").value)
+        self._hik_frame_rate = float(self.get_parameter("hikvision.frame_rate").value)
+        self._hik_timeout_ms = int(self.get_parameter("hikvision.timeout_ms").value)
 
         fx = self.get_parameter("camera.intrinsics.fx").value
         fy = self.get_parameter("camera.intrinsics.fy").value
@@ -446,6 +463,65 @@ class CubePoseEstimatorNode(Node):
             f"readback(auto_exposure={ae:.3g}, exposure={exp:.3g}, gain={gain:.3g})"
         )
 
+    def _start_hikvision_capture(self) -> None:
+        self._hik_cam = HikvisionCamera(
+            index=self._hik_camera_index,
+            exposure_time=self._hik_exposure_time,
+            gain=self._hik_gain,
+            frame_rate=self._hik_frame_rate,
+        )
+        self._hik_cam.open()
+        self._hik_cam.start_grabbing()
+
+        self._usb_running = True
+        self._usb_capture_thread = threading.Thread(
+            target=self._hik_capture_loop, name="hik_capture_loop", daemon=True
+        )
+        self._usb_process_thread = threading.Thread(
+            target=self._hik_process_loop, name="hik_process_loop", daemon=True
+        )
+        self._usb_capture_thread.start()
+        self._usb_process_thread.start()
+
+        self.get_logger().info(
+            f"Hikvision capture enabled: camera_index={self._hik_camera_index}, "
+            f"exposure={self._hik_exposure_time:.1f}us, gain={self._hik_gain:.1f}, "
+            f"frame_rate={self._hik_frame_rate:.1f}Hz"
+        )
+
+    def _hik_capture_loop(self) -> None:
+        while self._usb_running:
+            img, frame_id = self._hik_cam.get_frame(timeout_ms=self._hik_timeout_ms)
+            if img is None:
+                continue
+
+            stamp = self.get_clock().now().to_msg()
+            with self._usb_lock:
+                self._latest_usb_frame = img
+                self._latest_usb_stamp = stamp
+                self._latest_usb_seq += 1
+            self._usb_new_frame_event.set()
+
+    def _hik_process_loop(self) -> None:
+        while self._usb_running:
+            if not self._usb_new_frame_event.wait(timeout=0.1):
+                continue
+
+            while self._usb_running:
+                with self._usb_lock:
+                    if (
+                        self._latest_usb_frame is None
+                        or self._latest_usb_stamp is None
+                        or self._latest_usb_seq == self._processed_usb_seq
+                    ):
+                        self._usb_new_frame_event.clear()
+                        break
+                    frame = self._latest_usb_frame.copy()
+                    stamp = self._latest_usb_stamp
+                    seq = self._latest_usb_seq
+                self._process_frame(frame, stamp)
+                self._processed_usb_seq = seq
+
     def _usb_capture_loop(self) -> None:
         if self._cap is None:
             return
@@ -505,7 +581,7 @@ class CubePoseEstimatorNode(Node):
             self._fps = 0.9 * self._fps + 0.1 * (1.0 / dt)
         
         # ---- 核心修改：根据参数决定是否转换成灰度图传给检测器 ----
-        if self.use_grayscale:
+        if self.use_grayscale and len(bgr.shape) == 3:
             detector_input = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         else:
             detector_input = bgr
@@ -694,9 +770,11 @@ class CubePoseEstimatorNode(Node):
         reproj_err: float | None = None,
     ) -> None:
         # ---- 核心修改：如果开启灰度，把底图做成黑白背景（但保持3通道以渲染彩色线条） ----
-        if self.use_grayscale:
+        if self.use_grayscale and len(bgr.shape) == 3:
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             vis = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR) # 变成3通道的黑白图
+        elif len(bgr.shape) == 2:
+            vis = cv2.cvtColor(bgr, cv2.COLOR_GRAY2BGR)  # 灰度直接转3通道
         else:
             vis = bgr.copy() # 原本的彩色底图
 
@@ -879,6 +957,14 @@ class CubePoseEstimatorNode(Node):
             except Exception:
                 pass
             self._cap = None
+
+        if self._hik_cam is not None:
+            try:
+                self._hik_cam.stop_grabbing()
+                self._hik_cam.close()
+            except Exception:
+                pass
+            self._hik_cam = None
         return super().destroy_node()
 
 

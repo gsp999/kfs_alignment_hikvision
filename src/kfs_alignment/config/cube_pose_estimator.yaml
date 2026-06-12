@@ -1,14 +1,14 @@
 cube_pose_estimator:
   ros__parameters:
     # ===== Input =====
-    # mode: "topic" (subscribe sensor_msgs/Image) or "usb" (cv2.VideoCapture)
+    # mode: "topic" (subscribe sensor_msgs/Image), "usb" (cv2.VideoCapture), or "hikvision" (MVS SDK)
     input:
-      mode: "usb"
+      mode: "hikvision"
     # 改成你的视频流话题，比如 /camera/image_raw
     image_topic: "/camera/color/image_raw"
 
     usb:
-      camera_id: 1
+      camera_id: 0
       width: 128
       height: 1024
       fps: 30.0
@@ -18,6 +18,14 @@ cube_pose_estimator:
       exposure: -2.0   # only used when auto_exposure=false; units are backend-dependent
       gain: -1.0       # optional; set >=0 to request a gain value
       use_grayscale: false
+
+    # ===== Hikvision MVS industrial camera =====
+    hikvision:
+      camera_index: 0         # first camera found by MVS SDK
+      exposure_time: 80000.0  # exposure in microseconds (higher = brighter)
+      gain: 2.0               # analog gain
+      frame_rate: 30.0        # target frame rate (Hz)
+      timeout_ms: 1000        # frame grab timeout (ms)
 
     # ===== Camera intrinsics (OpenCV pinhole) =====
     camera:
@@ -35,11 +43,11 @@ cube_pose_estimator:
 
     # ===== YOLO (Ultralytics) cascade detector =====
     yolo:
-      obb_model_path: "/home/ares/kfs_alignment/src/kfs_alignment/models/grey/obb/best.pt"
-      pose_model_path: "/home/ares/kfs_alignment/src/kfs_alignment/models/grey/pose/best.pt"
+      obb_model_path: "/home/gsp/kfs_alignment/src/kfs_alignment/models/obb/best.pt"
+      pose_model_path: "/home/gsp/kfs_alignment/src/kfs_alignment/models/pose/best.pt"
       conf_threshold: 0.25
       iou_threshold: 0.7
-      device: "cuda"        # "cuda" or "cpu" or "0" (GPU id)
+      device: "cpu"        # "cuda" or "cpu" or "0" (GPU id)
       pad_ratio: 1.4
       warp_size: [256, 256] # [width, height]
       # 推理分辨率（imgsz）
@@ -63,16 +71,13 @@ cube_pose_estimator:
       ba_window_size: 1
 
     debug:
-      # PnP 失败时打印诊断信息（建议打开，用于定位“角点误差 vs 内参/畸变/尺寸不匹配”）
-      log_pnp_failures: true
-      pnp_failure_log_interval_sec: 1.0
-      log_pnp_residuals: true
-      # PnP 成功时打印核心数值（用于观察 tvec/中心点是否抖动）
-      log_pnp_success: true
-      pnp_success_log_interval_sec: 0.5
-      # YOLO 输出（4个角点像素坐标 TL/TR/BR/BL）
-      log_yolo_points: true
-      yolo_log_interval_sec: 0.5
+      log_pnp_failures: false
+      pnp_failure_log_interval_sec: 2.0
+      log_pnp_residuals: false
+      log_pnp_success: false
+      pnp_success_log_interval_sec: 2.0
+      log_yolo_points: false
+      yolo_log_interval_sec: 2.0
       yolo_log_as_int: true
 
     # ===== Frames & outputs =====

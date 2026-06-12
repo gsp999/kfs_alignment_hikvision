@@ -14,6 +14,7 @@ config/cube_pose_fusion.yaml
 kfs_alignment/__init__.py
 kfs_alignment/cube_pose_node.py
 kfs_alignment/geometry_utils.py
+kfs_alignment/hikvision_camera.py
 kfs_alignment/kfs_align_controller_node.py
 kfs_alignment/pnp_solver.py
 kfs_alignment/pose_fusion_node.py
