@@ -20,7 +20,7 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description() -> LaunchDescription:
-    pkg_dir = get_package_share_directory("cube_pose_estimator")
+    pkg_dir = get_package_share_directory("kfs_alignment")
     default_estimator_params = os.path.join(pkg_dir, "config", "cube_pose_estimator.yaml")
     default_fusion_params = os.path.join(pkg_dir, "config", "cube_pose_fusion.yaml")
     default_rviz = os.path.join(pkg_dir, "config", "cube_pose_estimator.rviz")
@@ -53,14 +53,14 @@ def generate_launch_description() -> LaunchDescription:
                 description="Path to an RViz2 config file.",
             ),
             Node(
-                package="cube_pose_estimator",
+                package="kfs_alignment",
                 executable="cube_pose_node",
                 name="cube_pose_estimator",
                 output="screen",
                 parameters=[estimator_params_file],
             ),
             Node(
-                package="cube_pose_estimator",
+                package="kfs_alignment",
                 executable="pose_fusion_node",
                 name="cube_pose_fusion",
                 output="screen",
@@ -76,4 +76,3 @@ def generate_launch_description() -> LaunchDescription:
             ),
         ]
     )
-
